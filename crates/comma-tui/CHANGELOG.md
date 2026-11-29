@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.2](https://github.com/fleetingbytes/comma-rs/compare/comma-tui-v0.1.1...comma-tui-v0.1.2) - 2026-11-29
+
+### Added
+
+- order uploads by segment then log type; fix Queue column alignment
+- *(tui)* Queue tab column labels and sorted order
+- *(tui)* continuous upload queue progress via adaptive polling
+
+### Fixed
+
+- replace useless vec! with array in queue sort test
+- order upload requests by route, then segment, then log type
+
 ## [0.1.1](https://github.com/fleetingbytes/comma-rs/compare/comma-tui-v0.1.0...comma-tui-v0.1.1) - 2026-11-22
 
 ### Fixed
