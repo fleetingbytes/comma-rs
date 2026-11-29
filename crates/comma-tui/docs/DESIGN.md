@@ -43,6 +43,11 @@ Related: see the individual notes in this directory.
 
 1. **Routes** — list of routes for the active dongle (metadata only).
 2. **Queue** — upload queue for the active dongle.
+   Progress is kept fresh by adaptive polling (see TDR-007):
+   every 1 s while the queue is non-empty, a single poll on tab entry
+   or after an upload/cancel completes, and no polling when the device
+   is known offline.
+   Column headers (Status / Route / Seg / Type) are padded to align with the list's highlight symbol.
 3. **Device** — overview of the active dongle.
 4. **Devices** — switch the active dongle. Lists all devices the user can access
    (owned + shared). Only one is active at a time; other tabs show data for it.

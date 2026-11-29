@@ -153,25 +153,53 @@ fn draw_queue(f: &mut Frame, app: &App, area: Rect) {
         f.render_widget(para, area);
         return;
     }
-    let parsed: Vec<_> = app.queue.iter().map(parse_queue_item).collect();
+    let mut parsed: Vec<_> = app.queue.iter().map(parse_queue_item).collect();
+    parsed.sort_by(queue_sort);
+
+    // Status column must fit the progress bar "[========] 100%" (15 chars).
+    const STATUS_W: usize = 15;
     let max_route = parsed
         .iter()
         .map(|p| p.route.len())
         .max()
-        .unwrap_or(8)
-        .max(8);
+        .unwrap_or(5)
+        .max("Route".len());
     let max_seg = parsed
         .iter()
         .map(|p| p.segment.len())
         .max()
-        .unwrap_or(3)
-        .max(3);
+        .unwrap_or(1)
+        .max("Seg".len());
     let max_kind = parsed
         .iter()
         .map(|p| p.kind.len())
         .max()
-        .unwrap_or(8)
-        .max(8);
+        .unwrap_or(4)
+        .max("Type".len());
+
+    // List items are prefixed by the highlight symbol ("> " or "  ", 2 chars).
+    // Pad the header by the same amount so columns line up with the content.
+    let header = format!(
+        "  {:<STATUS_W$}  {:<width_r$}  {:>width_s$}  {:<width_k$}",
+        "Status",
+        "Route",
+        "Seg",
+        "Type",
+        STATUS_W = STATUS_W,
+        width_r = max_route,
+        width_s = max_seg,
+        width_k = max_kind,
+    );
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(1), Constraint::Min(0)])
+        .split(area);
+
+    f.render_widget(
+        Paragraph::new(header).style(Style::default().add_modifier(Modifier::BOLD)),
+        chunks[0],
+    );
 
     let items: Vec<ListItem> = parsed
         .into_iter()
@@ -182,11 +210,12 @@ fn draw_queue(f: &mut Frame, app: &App, area: Rect) {
                 "pending".to_string()
             };
             let line = format!(
-                "{:<10}  {:<width_r$}  {:>width_s$}  {:<width_k$}",
+                "{:<STATUS_W$}  {:<width_r$}  {:>width_s$}  {:<width_k$}",
                 bar,
                 p.route,
                 p.segment,
                 p.kind,
+                STATUS_W = STATUS_W,
                 width_r = max_route,
                 width_s = max_seg,
                 width_k = max_kind,
@@ -194,7 +223,28 @@ fn draw_queue(f: &mut Frame, app: &App, area: Rect) {
             ListItem::new(line)
         })
         .collect();
-    render_list(f, items, app.selected, area);
+    render_list(f, items, app.selected, chunks[1]);
+}
+
+/// Sort key: active (current) items first, then route name, segment number, log type.
+fn queue_sort(a: &ParsedQueue, b: &ParsedQueue) -> std::cmp::Ordering {
+    // current == true sorts before current == false.
+    // Within active items: segment number, then log type, then route name.
+    // Within pending items: route name, then segment number, then log type.
+    b.current.cmp(&a.current).then_with(|| {
+        let sa = a.segment.parse::<u32>().unwrap_or(0);
+        let sb = b.segment.parse::<u32>().unwrap_or(0);
+        if a.current {
+            sa.cmp(&sb)
+                .then_with(|| a.kind.cmp(&b.kind))
+                .then_with(|| a.route.cmp(&b.route))
+        } else {
+            a.route
+                .cmp(&b.route)
+                .then_with(|| sa.cmp(&sb))
+                .then_with(|| a.kind.cmp(&b.kind))
+        }
+    })
 }
 
 struct ParsedQueue {
@@ -504,7 +554,7 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
 
 #[cfg(test)]
 mod queue_parse_tests {
-    use super::parse_upload_path;
+    use super::{ParsedQueue, parse_upload_path, queue_sort};
 
     #[test]
     fn parse_upload_path_examples() {
@@ -517,5 +567,50 @@ mod queue_parse_tests {
         assert_eq!(r, "0000014c--d6e9be51b8");
         assert_eq!(s, "6");
         assert_eq!(k, "log");
+    }
+
+    fn pq(route: &str, segment: &str, kind: &str, current: bool) -> ParsedQueue {
+        ParsedQueue {
+            route: route.into(),
+            segment: segment.into(),
+            kind: kind.into(),
+            progress: 0.0,
+            current,
+        }
+    }
+
+    #[test]
+    fn queue_sort_order() {
+        let mut items = [
+            pq("b--route", "2", "log", false),
+            pq("a--route", "10", "fcamera", false),
+            pq("a--route", "2", "ecamera", true), // active
+            pq("a--route", "2", "fcamera", false),
+            pq("a--route", "2", "log", false),
+            pq("b--route", "1", "fcamera", true), // active
+        ];
+        items.sort_by(queue_sort);
+        let got: Vec<_> = items
+            .iter()
+            .map(|p| {
+                (
+                    p.current,
+                    p.route.as_str(),
+                    p.segment.as_str(),
+                    p.kind.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (true, "b--route", "1", "fcamera"),
+                (true, "a--route", "2", "ecamera"),
+                (false, "a--route", "2", "fcamera"),
+                (false, "a--route", "2", "log"),
+                (false, "a--route", "10", "fcamera"),
+                (false, "b--route", "2", "log"),
+            ]
+        );
     }
 }

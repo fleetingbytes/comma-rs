@@ -4,7 +4,7 @@
 //! so the UI loop stays responsive.
 
 use anyhow::Result;
-use comma_common::{FileKind, missing_route_paths};
+use comma_common::{FileKind, missing_route_paths, priority_for_rank, upload_order_key};
 use comma_connect_api::{Client, Device, Route, RouteFiles, UploadFileRequest, UploadQueueItem};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{
@@ -143,40 +143,59 @@ impl Loader {
         inflight.fetch_add(1, Ordering::Relaxed);
         self.handle.spawn(async move {
             let _guard = InflightGuard(inflight);
-            let res = do_upload_kind(&client, &dongle_id, &route_name, kind).await;
-            let _ = res;
-            let _ = tx;
+            let _ = do_upload_kind(&client, &dongle_id, &route_name, kind).await;
+            // Refresh only after the Athena round-trip completes so new items appear.
+            refresh_queue(&client, &dongle_id, &tx).await;
         });
     }
 
     /// Request upload of all missing file kinds for one route.
     pub fn request_upload_route(&self, dongle_id: String, route_name: String) {
         let client = self.client.clone();
+        let tx = self.tx.clone();
         let inflight = self.inflight_uploads.clone();
         inflight.fetch_add(1, Ordering::Relaxed);
         self.handle.spawn(async move {
             let _guard = InflightGuard(inflight);
             let _ = do_upload_route(&client, &dongle_id, &route_name).await;
+            refresh_queue(&client, &dongle_id, &tx).await;
         });
     }
 
     /// Request upload of all missing files for every given route.
     ///
-    /// Spawns an independent task per route so the requests run concurrently.
-    /// Each task is tracked in `inflight_uploads` so graceful quit can wait
-    /// for every Athena round-trip to finish.
+    /// Collects missing paths from all routes, sorts them by route name then
+    /// segment then log type, and enqueues them in one Athena call with
+    /// sequential priorities so the device processes them in that order.
+    /// Tracked in `inflight_uploads` so graceful quit can wait.
     pub fn request_upload_all(&self, dongle_id: String, routes: Vec<String>) {
         let client = self.client.clone();
-        for name in routes {
-            let client = client.clone();
-            let dongle = dongle_id.clone();
-            let inflight = self.inflight_uploads.clone();
-            inflight.fetch_add(1, Ordering::Relaxed);
-            self.handle.spawn(async move {
-                let _guard = InflightGuard(inflight);
-                let _ = do_upload_route(&client, &dongle, &name).await;
-            });
-        }
+        let tx = self.tx.clone();
+        let inflight = self.inflight_uploads.clone();
+        inflight.fetch_add(1, Ordering::Relaxed);
+        self.handle.spawn(async move {
+            let _guard = InflightGuard(inflight);
+            let mut all_paths = Vec::new();
+            let mut sorted_routes = routes;
+            sorted_routes.sort();
+            for name in sorted_routes {
+                if let Ok(route) = client.get_route(&name).await {
+                    let segment_count = route.maxqlog.map(|m| m + 1).unwrap_or(0);
+                    if segment_count <= 0 {
+                        continue;
+                    }
+                    if let Ok(files) = client.get_route_files(&name).await {
+                        let route_ts = name.split('|').nth(1).unwrap_or(&name);
+                        let paths = missing_route_paths(route_ts, segment_count, &files, None);
+                        all_paths.extend(paths);
+                    }
+                }
+            }
+            if !all_paths.is_empty() {
+                let _ = do_upload_paths(&client, &dongle_id, all_paths).await;
+            }
+            refresh_queue(&client, &dongle_id, &tx).await;
+        });
     }
 
     /// Cancel one queue item by id.
@@ -184,6 +203,7 @@ impl Loader {
     /// Tracked in `inflight_uploads` so graceful quit waits for the Athena call.
     pub fn cancel_selected(&self, dongle_id: String, item_id: String) {
         let client = self.client.clone();
+        let tx = self.tx.clone();
         let inflight = self.inflight_uploads.clone();
         inflight.fetch_add(1, Ordering::Relaxed);
         self.handle.spawn(async move {
@@ -191,6 +211,7 @@ impl Loader {
             let _ = client
                 .cancel_upload(&dongle_id, std::slice::from_ref(&item_id))
                 .await;
+            refresh_queue(&client, &dongle_id, &tx).await;
         });
     }
 
@@ -200,13 +221,59 @@ impl Loader {
     /// listUploadQueue + cancelUpload Athena round-trips.
     pub fn cancel_pending(&self, dongle_id: String) {
         let client = self.client.clone();
+        let tx = self.tx.clone();
         let inflight = self.inflight_uploads.clone();
         inflight.fetch_add(1, Ordering::Relaxed);
         self.handle.spawn(async move {
             let _guard = InflightGuard(inflight);
             let _ = client.cancel_pending_uploads(&dongle_id).await;
+            refresh_queue(&client, &dongle_id, &tx).await;
         });
     }
+}
+
+/// Refresh the upload queue and send the result back to the UI.
+/// Called after upload/cancel round-trips complete so the new state is visible.
+async fn refresh_queue(client: &Client, dongle_id: &str, tx: &Sender<DataMsg>) {
+    let res = client
+        .list_upload_queue(dongle_id)
+        .await
+        .map_err(|e| anyhow::anyhow!(e));
+    let _ = tx.send(DataMsg::Queue(res));
+}
+
+/// Sort paths by route name, segment, log type; assign sequential priorities;
+/// request URLs and enqueue.
+async fn do_upload_paths(
+    client: &Client,
+    dongle_id: &str,
+    mut paths: Vec<String>,
+) -> anyhow::Result<()> {
+    paths.sort_by_key(|a| upload_order_key(a));
+    let urls = client
+        .get_upload_urls(dongle_id, &paths, Some(7))
+        .await
+        .map_err(|e| anyhow::anyhow!(e))?;
+    if urls.len() != paths.len() {
+        return Err(anyhow::anyhow!("url count mismatch"));
+    }
+    let requests: Vec<UploadFileRequest> = paths
+        .into_iter()
+        .zip(urls)
+        .enumerate()
+        .map(|(rank, (fn_, u))| UploadFileRequest {
+            file_name: fn_,
+            url: u.url,
+            headers: u.headers.unwrap_or_default(),
+            allow_cellular: false,
+            priority: priority_for_rank(rank),
+        })
+        .collect();
+    client
+        .upload_files_to_urls(dongle_id, &requests, None)
+        .await
+        .map_err(|e| anyhow::anyhow!(e))?;
+    Ok(())
 }
 
 async fn do_upload_kind(
@@ -239,29 +306,7 @@ async fn do_upload_kind(
     if paths.is_empty() {
         return Ok(());
     }
-    let urls = client
-        .get_upload_urls(dongle_id, &paths, Some(7))
-        .await
-        .map_err(|e| anyhow::anyhow!(e))?;
-    if urls.len() != paths.len() {
-        return Err(anyhow::anyhow!("url count mismatch"));
-    }
-    let requests: Vec<UploadFileRequest> = paths
-        .into_iter()
-        .zip(urls)
-        .map(|(fn_, u)| UploadFileRequest {
-            file_name: fn_,
-            url: u.url,
-            headers: u.headers.unwrap_or_default(),
-            allow_cellular: false,
-            priority: 1,
-        })
-        .collect();
-    client
-        .upload_files_to_urls(dongle_id, &requests, None)
-        .await
-        .map_err(|e| anyhow::anyhow!(e))?;
-    Ok(())
+    do_upload_paths(client, dongle_id, paths).await
 }
 
 async fn do_upload_route(client: &Client, dongle_id: &str, route_name: &str) -> anyhow::Result<()> {
@@ -282,29 +327,7 @@ async fn do_upload_route(client: &Client, dongle_id: &str, route_name: &str) -> 
     if paths.is_empty() {
         return Ok(());
     }
-    let urls = client
-        .get_upload_urls(dongle_id, &paths, Some(7))
-        .await
-        .map_err(|e| anyhow::anyhow!(e))?;
-    if urls.len() != paths.len() {
-        return Err(anyhow::anyhow!("url count mismatch"));
-    }
-    let requests: Vec<UploadFileRequest> = paths
-        .into_iter()
-        .zip(urls)
-        .map(|(fn_, u)| UploadFileRequest {
-            file_name: fn_,
-            url: u.url,
-            headers: u.headers.unwrap_or_default(),
-            allow_cellular: false,
-            priority: 1,
-        })
-        .collect();
-    client
-        .upload_files_to_urls(dongle_id, &requests, None)
-        .await
-        .map_err(|e| anyhow::anyhow!(e))?;
-    Ok(())
+    do_upload_paths(client, dongle_id, paths).await
 }
 
 /// Decrements the in-flight counter when the upload task ends (success or error).

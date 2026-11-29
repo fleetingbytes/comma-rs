@@ -3,7 +3,10 @@ mod config;
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use comma_common::state_dir;
-use comma_common::{FileKind, cutoff_secs, missing_route_paths, resolve_route_name};
+use comma_common::{
+    FileKind, cutoff_secs, missing_route_paths, priority_for_rank, resolve_route_name,
+    upload_order_key,
+};
 use comma_connect_api::Client;
 use config::Config;
 use std::fs::{self, OpenOptions};
@@ -555,6 +558,7 @@ async fn cmd_upload_files(
         paths.len(),
         kind.display()
     );
+    paths.sort_by_key(|a| upload_order_key(a));
     let urls = client.get_upload_urls(&dongle_id, &paths, Some(7)).await?;
     if urls.len() != paths.len() {
         return Err(anyhow::anyhow!(
@@ -567,12 +571,13 @@ async fn cmd_upload_files(
     let requests: Vec<UploadFileRequest> = paths
         .into_iter()
         .zip(urls)
-        .map(|(fn_, u)| UploadFileRequest {
+        .enumerate()
+        .map(|(rank, (fn_, u))| UploadFileRequest {
             file_name: fn_,
             url: u.url,
             headers: u.headers.unwrap_or_default(),
             allow_cellular: false,
-            priority: 1,
+            priority: priority_for_rank(rank),
         })
         .collect();
 
@@ -620,7 +625,7 @@ async fn cmd_upload_route(name: String, dongle: Option<String>, limit: Option<u3
         .ok_or_else(|| anyhow::anyhow!("route has no maxqlog; cannot determine segment count"))?;
 
     let files = client.get_route_files(&route_name).await?;
-    let paths = missing_route_paths(&route_ts, segment_count, &files, limit);
+    let mut paths = missing_route_paths(&route_ts, segment_count, &files, limit);
     info!(segment_count, files = paths.len(), "whole-route plan");
 
     if paths.is_empty() {
@@ -632,6 +637,7 @@ async fn cmd_upload_route(name: String, dongle: Option<String>, limit: Option<u3
         "Requesting upload for {} file(s) across the route...",
         paths.len()
     );
+    paths.sort_by_key(|a| upload_order_key(a));
     let urls = client.get_upload_urls(&dongle_id, &paths, Some(7)).await?;
     if urls.len() != paths.len() {
         return Err(anyhow::anyhow!(
@@ -644,12 +650,13 @@ async fn cmd_upload_route(name: String, dongle: Option<String>, limit: Option<u3
     let requests: Vec<UploadFileRequest> = paths
         .into_iter()
         .zip(urls)
-        .map(|(fn_, u)| UploadFileRequest {
+        .enumerate()
+        .map(|(rank, (fn_, u))| UploadFileRequest {
             file_name: fn_,
             url: u.url,
             headers: u.headers.unwrap_or_default(),
             allow_cellular: false,
-            priority: 1,
+            priority: priority_for_rank(rank),
         })
         .collect();
 
@@ -664,9 +671,10 @@ async fn cmd_upload_route(name: String, dongle: Option<String>, limit: Option<u3
 async fn enqueue_paths(
     client: &Client,
     dongle_id: &str,
-    paths: Vec<String>,
+    mut paths: Vec<String>,
 ) -> Result<serde_json::Value> {
     use comma_connect_api::UploadFileRequest;
+    paths.sort_by_key(|a| upload_order_key(a));
     let urls = client.get_upload_urls(dongle_id, &paths, Some(7)).await?;
     if urls.len() != paths.len() {
         return Err(anyhow::anyhow!(
@@ -678,12 +686,13 @@ async fn enqueue_paths(
     let requests: Vec<UploadFileRequest> = paths
         .into_iter()
         .zip(urls)
-        .map(|(fn_, u)| UploadFileRequest {
+        .enumerate()
+        .map(|(rank, (fn_, u))| UploadFileRequest {
             file_name: fn_,
             url: u.url,
             headers: u.headers.unwrap_or_default(),
             allow_cellular: false,
-            priority: 1,
+            priority: priority_for_rank(rank),
         })
         .collect();
     Ok(client
@@ -720,8 +729,8 @@ async fn cmd_upload_recent_routes(
         routes.len()
     );
 
-    let mut enqueued_routes = 0usize;
-    let mut enqueued_files = 0usize;
+    let mut all_paths = Vec::new();
+    let mut routes_with_work = 0usize;
     for route in &routes {
         let Some(maxqlog) = route.maxqlog else {
             info!(route = %route.fullname, "skipping route with no maxqlog");
@@ -735,26 +744,22 @@ async fn cmd_upload_recent_routes(
             println!("  {} — complete", route.fullname);
             continue;
         }
-        println!(
-            "  {} — {} missing file(s), requesting upload",
-            route.fullname,
-            paths.len()
-        );
-        let result = enqueue_paths(&client, &id, paths.clone()).await?;
+        println!("  {} — {} missing file(s)", route.fullname, paths.len());
+        routes_with_work += 1;
+        all_paths.extend(paths);
+    }
+
+    if all_paths.is_empty() {
+        println!("Nothing to upload.");
+    } else {
+        // Sorted by route name, segment, log type; sequential priorities.
+        let result = enqueue_paths(&client, &id, all_paths.clone()).await?;
         let n = result
             .get("result")
             .and_then(|r| r.get("enqueued"))
             .and_then(|n| n.as_u64())
-            .unwrap_or(paths.len() as u64);
-        enqueued_routes += 1;
-        enqueued_files += n as usize;
-        info!(route = %route.fullname, enqueued = n, "route enqueued");
-    }
-
-    if enqueued_routes == 0 {
-        println!("Nothing to upload.");
-    } else {
-        println!("Enqueued {enqueued_files} file(s) across {enqueued_routes} route(s).");
+            .unwrap_or(all_paths.len() as u64);
+        println!("Enqueued {n} file(s) across {routes_with_work} route(s).");
     }
     Ok(())
 }
