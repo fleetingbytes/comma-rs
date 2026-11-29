@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.3](https://github.com/fleetingbytes/comma-rs/compare/comma-cli-v0.1.2...comma-cli-v0.1.3) - 2026-11-29
+
+### Added
+
+- order uploads by segment then log type; fix Queue column alignment
+
+### Fixed
+
+- order upload requests by route, then segment, then log type
+
 ## [0.1.2](https://github.com/fleetingbytes/comma-rs/compare/comma-cli-v0.1.1...comma-cli-v0.1.2) - 2026-11-22
 
 ### Fixed
