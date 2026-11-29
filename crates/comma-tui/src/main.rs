@@ -19,6 +19,7 @@ use crossterm::{
 use ratatui::{Terminal, backend::CrosstermBackend};
 use std::fs::{self, OpenOptions};
 use std::io;
+use std::time::{Duration, Instant};
 use tracing::{debug, info};
 use tracing_subscriber::{EnvFilter, Layer, layer::SubscriberExt, util::SubscriberInitExt};
 
@@ -125,6 +126,10 @@ fn loop_tui(
     rx: &std::sync::mpsc::Receiver<crate::data::DataMsg>,
     last_dongle: &mut Option<String>,
 ) -> Result<()> {
+    let mut last_tab = app.tab;
+    // Start in the past so the first time we enter the Queue tab we poll immediately.
+    let mut last_queue_poll = Instant::now() - Duration::from_secs(60);
+
     loop {
         // Drain any completed fetches
         while let Ok(msg) = rx.try_recv() {
@@ -145,6 +150,30 @@ fn loop_tui(
                 app.device_detail = None;
                 loader.load_for_dongle(&id, app.fully_uploaded.clone());
             }
+        }
+
+        // Continuous / on-entry polling of the upload queue (see TDR-007).
+        // - On entry to Queue tab: one immediate poll (unless known offline).
+        // - While on Queue tab and queue is non-empty: poll every 1s.
+        // - Empty queue or known offline: no continuous polling.
+        if app.tab != last_tab {
+            if app.tab == crate::app::Tab::Queue
+                && app.online != Some(false)
+                && let Some(id) = app.active_dongle.clone()
+            {
+                loader.load_queue(id);
+                last_queue_poll = Instant::now();
+            }
+            last_tab = app.tab;
+        }
+        if app.tab == crate::app::Tab::Queue
+            && !app.queue.is_empty()
+            && app.online != Some(false)
+            && last_queue_poll.elapsed() >= Duration::from_secs(1)
+            && let Some(id) = app.active_dongle.clone()
+        {
+            loader.load_queue(id);
+            last_queue_poll = Instant::now();
         }
 
         terminal.draw(|f| ui::draw(f, app))?;
@@ -176,12 +205,10 @@ fn loop_tui(
                             PendingOp::UploadKind { route, kind } => {
                                 info!(route = %route, kind = kind.display(), "requesting kind upload");
                                 loader.request_upload_kind(dongle.clone(), route, kind);
-                                loader.load_queue(dongle);
                             }
                             PendingOp::UploadRoute { route } => {
                                 info!(route = %route, "requesting whole-route upload");
                                 loader.request_upload_route(dongle.clone(), route);
-                                loader.load_queue(dongle);
                             }
                             PendingOp::UploadAllListed => {
                                 let names: Vec<_> =
@@ -191,18 +218,14 @@ fn loop_tui(
                                     "requesting upload of all listed routes"
                                 );
                                 loader.request_upload_all(dongle.clone(), names);
-                                loader.load_queue(dongle);
                             }
                             PendingOp::CancelSelected { id } => {
                                 info!(item_id = %id, "cancelling selected upload");
                                 loader.cancel_selected(dongle.clone(), id);
-                                // Reload queue shortly after
-                                loader.load_queue(dongle);
                             }
                             PendingOp::CancelPending => {
                                 info!("cancelling all pending uploads");
                                 loader.cancel_pending(dongle.clone());
-                                loader.load_queue(dongle);
                             }
                         }
                     }

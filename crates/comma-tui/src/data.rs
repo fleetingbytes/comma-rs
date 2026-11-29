@@ -143,20 +143,22 @@ impl Loader {
         inflight.fetch_add(1, Ordering::Relaxed);
         self.handle.spawn(async move {
             let _guard = InflightGuard(inflight);
-            let res = do_upload_kind(&client, &dongle_id, &route_name, kind).await;
-            let _ = res;
-            let _ = tx;
+            let _ = do_upload_kind(&client, &dongle_id, &route_name, kind).await;
+            // Refresh only after the Athena round-trip completes so new items appear.
+            refresh_queue(&client, &dongle_id, &tx).await;
         });
     }
 
     /// Request upload of all missing file kinds for one route.
     pub fn request_upload_route(&self, dongle_id: String, route_name: String) {
         let client = self.client.clone();
+        let tx = self.tx.clone();
         let inflight = self.inflight_uploads.clone();
         inflight.fetch_add(1, Ordering::Relaxed);
         self.handle.spawn(async move {
             let _guard = InflightGuard(inflight);
             let _ = do_upload_route(&client, &dongle_id, &route_name).await;
+            refresh_queue(&client, &dongle_id, &tx).await;
         });
     }
 
@@ -167,14 +169,17 @@ impl Loader {
     /// for every Athena round-trip to finish.
     pub fn request_upload_all(&self, dongle_id: String, routes: Vec<String>) {
         let client = self.client.clone();
+        let tx = self.tx.clone();
         for name in routes {
             let client = client.clone();
             let dongle = dongle_id.clone();
+            let tx = tx.clone();
             let inflight = self.inflight_uploads.clone();
             inflight.fetch_add(1, Ordering::Relaxed);
             self.handle.spawn(async move {
                 let _guard = InflightGuard(inflight);
                 let _ = do_upload_route(&client, &dongle, &name).await;
+                refresh_queue(&client, &dongle, &tx).await;
             });
         }
     }
@@ -184,6 +189,7 @@ impl Loader {
     /// Tracked in `inflight_uploads` so graceful quit waits for the Athena call.
     pub fn cancel_selected(&self, dongle_id: String, item_id: String) {
         let client = self.client.clone();
+        let tx = self.tx.clone();
         let inflight = self.inflight_uploads.clone();
         inflight.fetch_add(1, Ordering::Relaxed);
         self.handle.spawn(async move {
@@ -191,6 +197,7 @@ impl Loader {
             let _ = client
                 .cancel_upload(&dongle_id, std::slice::from_ref(&item_id))
                 .await;
+            refresh_queue(&client, &dongle_id, &tx).await;
         });
     }
 
@@ -200,13 +207,25 @@ impl Loader {
     /// listUploadQueue + cancelUpload Athena round-trips.
     pub fn cancel_pending(&self, dongle_id: String) {
         let client = self.client.clone();
+        let tx = self.tx.clone();
         let inflight = self.inflight_uploads.clone();
         inflight.fetch_add(1, Ordering::Relaxed);
         self.handle.spawn(async move {
             let _guard = InflightGuard(inflight);
             let _ = client.cancel_pending_uploads(&dongle_id).await;
+            refresh_queue(&client, &dongle_id, &tx).await;
         });
     }
+}
+
+/// Refresh the upload queue and send the result back to the UI.
+/// Called after upload/cancel round-trips complete so the new state is visible.
+async fn refresh_queue(client: &Client, dongle_id: &str, tx: &Sender<DataMsg>) {
+    let res = client
+        .list_upload_queue(dongle_id)
+        .await
+        .map_err(|e| anyhow::anyhow!(e));
+    let _ = tx.send(DataMsg::Queue(res));
 }
 
 async fn do_upload_kind(
