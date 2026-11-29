@@ -48,8 +48,10 @@ Accepted (2026-11-29)
 
 Athena's upload queue is a priority queue. Lower `priority` number is processed first; the allowed range is 0–99. When priorities are equal the relative order is undefined, which is why higher-numbered segments previously appeared first.
 
-`upload_priority` (in `comma-common`) assigns priorities so that:
-- segment 0 is uploaded before segment 1, before segment 2, …
-- within a segment the order is log → fcamera → ecamera → dcamera
+Upload batches are sorted by **route name**, then **segment number**, then **log type**
+(log → fcamera → ecamera → dcamera). Sequential priorities (`priority_for_rank`)
+are then assigned so the device processes them in that order.
 
 Values stay in 1..=99 so interactive uploads remain ahead of the device's default / firehose priority (99).
+Multi-route requests (TUI "upload all listed", CLI `upload recent-routes`) collect all missing
+paths first, sort once, and enqueue in a single Athena call.

@@ -78,14 +78,43 @@ impl FileKind {
 /// log → fcamera → ecamera → dcamera.
 /// Values stay ≤ 99 so interactive uploads remain ahead of the
 /// device's default / firehose priority (99).
-pub fn upload_priority(segment: i32, kind: FileKind) -> i32 {
-    let kind_rank = match kind {
+pub fn kind_rank(kind: FileKind) -> u8 {
+    match kind {
         FileKind::Log => 0,
         FileKind::Road => 1,     // fcamera
         FileKind::WideRoad => 2, // ecamera
         FileKind::Driver => 3,   // dcamera
-    };
-    (1 + segment * 4 + kind_rank).clamp(1, 99)
+    }
+}
+
+/// Route name extracted from a device path `{route}--{seg}/{filename}`.
+pub fn route_from_path(path: &str) -> String {
+    path.rsplit_once('/')
+        .and_then(|(parent, _)| parent.rsplit_once("--"))
+        .map(|(route, _)| route.to_string())
+        .unwrap_or_else(|| path.to_string())
+}
+
+/// Sort key: route name, then segment number, then log type
+/// (log → fcamera → ecamera → dcamera).
+pub fn upload_order_key(path: &str) -> (String, i32, u8) {
+    (
+        route_from_path(path),
+        segment_from_path(path),
+        kind_rank(kind_from_path(path)),
+    )
+}
+
+/// Athena priority for the `rank`-th item in a batch already sorted by
+/// `upload_order_key`. Lower number = sooner; clamped to 1..=99.
+pub fn priority_for_rank(rank: usize) -> i32 {
+    (1 + rank as i32).clamp(1, 99)
+}
+
+/// Legacy per-item priority (segment + kind only). Prefer sorting a batch
+/// and using `priority_for_rank` when multiple routes are involved.
+pub fn upload_priority(segment: i32, kind: FileKind) -> i32 {
+    (1 + segment * 4 + kind_rank(kind) as i32).clamp(1, 99)
 }
 
 /// Extract the segment number from a device path of the form `{route}--{n}/{filename}`.
