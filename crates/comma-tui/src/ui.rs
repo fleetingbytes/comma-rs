@@ -581,7 +581,7 @@ mod queue_parse_tests {
 
     #[test]
     fn queue_sort_order() {
-        let mut items = vec![
+        let mut items = [
             pq("b--route", "2", "log", false),
             pq("a--route", "10", "fcamera", false),
             pq("a--route", "2", "ecamera", true), // active
