@@ -3,7 +3,10 @@ mod config;
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use comma_common::state_dir;
-use comma_common::{FileKind, cutoff_secs, missing_route_paths, resolve_route_name};
+use comma_common::{
+    FileKind, cutoff_secs, kind_from_path, missing_route_paths, resolve_route_name,
+    segment_from_path, upload_priority,
+};
 use comma_connect_api::Client;
 use config::Config;
 use std::fs::{self, OpenOptions};
@@ -567,12 +570,16 @@ async fn cmd_upload_files(
     let requests: Vec<UploadFileRequest> = paths
         .into_iter()
         .zip(urls)
-        .map(|(fn_, u)| UploadFileRequest {
-            file_name: fn_,
-            url: u.url,
-            headers: u.headers.unwrap_or_default(),
-            allow_cellular: false,
-            priority: 1,
+        .map(|(fn_, u)| {
+            let seg = segment_from_path(&fn_);
+            let k = kind_from_path(&fn_);
+            UploadFileRequest {
+                file_name: fn_,
+                url: u.url,
+                headers: u.headers.unwrap_or_default(),
+                allow_cellular: false,
+                priority: upload_priority(seg, k),
+            }
         })
         .collect();
 
@@ -644,12 +651,16 @@ async fn cmd_upload_route(name: String, dongle: Option<String>, limit: Option<u3
     let requests: Vec<UploadFileRequest> = paths
         .into_iter()
         .zip(urls)
-        .map(|(fn_, u)| UploadFileRequest {
-            file_name: fn_,
-            url: u.url,
-            headers: u.headers.unwrap_or_default(),
-            allow_cellular: false,
-            priority: 1,
+        .map(|(fn_, u)| {
+            let seg = segment_from_path(&fn_);
+            let k = kind_from_path(&fn_);
+            UploadFileRequest {
+                file_name: fn_,
+                url: u.url,
+                headers: u.headers.unwrap_or_default(),
+                allow_cellular: false,
+                priority: upload_priority(seg, k),
+            }
         })
         .collect();
 
@@ -678,12 +689,16 @@ async fn enqueue_paths(
     let requests: Vec<UploadFileRequest> = paths
         .into_iter()
         .zip(urls)
-        .map(|(fn_, u)| UploadFileRequest {
-            file_name: fn_,
-            url: u.url,
-            headers: u.headers.unwrap_or_default(),
-            allow_cellular: false,
-            priority: 1,
+        .map(|(fn_, u)| {
+            let seg = segment_from_path(&fn_);
+            let k = kind_from_path(&fn_);
+            UploadFileRequest {
+                file_name: fn_,
+                url: u.url,
+                headers: u.headers.unwrap_or_default(),
+                allow_cellular: false,
+                priority: upload_priority(seg, k),
+            }
         })
         .collect();
     Ok(client

@@ -4,7 +4,9 @@
 //! so the UI loop stays responsive.
 
 use anyhow::Result;
-use comma_common::{FileKind, missing_route_paths};
+use comma_common::{
+    FileKind, kind_from_path, missing_route_paths, segment_from_path, upload_priority,
+};
 use comma_connect_api::{Client, Device, Route, RouteFiles, UploadFileRequest, UploadQueueItem};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{
@@ -268,12 +270,15 @@ async fn do_upload_kind(
     let requests: Vec<UploadFileRequest> = paths
         .into_iter()
         .zip(urls)
-        .map(|(fn_, u)| UploadFileRequest {
-            file_name: fn_,
-            url: u.url,
-            headers: u.headers.unwrap_or_default(),
-            allow_cellular: false,
-            priority: 1,
+        .map(|(fn_, u)| {
+            let seg = segment_from_path(&fn_);
+            UploadFileRequest {
+                file_name: fn_,
+                url: u.url,
+                headers: u.headers.unwrap_or_default(),
+                allow_cellular: false,
+                priority: upload_priority(seg, kind),
+            }
         })
         .collect();
     client
@@ -311,12 +316,16 @@ async fn do_upload_route(client: &Client, dongle_id: &str, route_name: &str) -> 
     let requests: Vec<UploadFileRequest> = paths
         .into_iter()
         .zip(urls)
-        .map(|(fn_, u)| UploadFileRequest {
-            file_name: fn_,
-            url: u.url,
-            headers: u.headers.unwrap_or_default(),
-            allow_cellular: false,
-            priority: 1,
+        .map(|(fn_, u)| {
+            let seg = segment_from_path(&fn_);
+            let kind = kind_from_path(&fn_);
+            UploadFileRequest {
+                file_name: fn_,
+                url: u.url,
+                headers: u.headers.unwrap_or_default(),
+                allow_cellular: false,
+                priority: upload_priority(seg, kind),
+            }
         })
         .collect();
     client

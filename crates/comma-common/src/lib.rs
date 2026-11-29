@@ -71,6 +71,45 @@ impl FileKind {
     }
 }
 
+/// Athena upload priority for a segment + kind.
+///
+/// Lower number = higher priority on the device (range 1..=99).
+/// Ordering: segment 0 before 1 before 2 …, and within a segment
+/// log → fcamera → ecamera → dcamera.
+/// Values stay ≤ 99 so interactive uploads remain ahead of the
+/// device's default / firehose priority (99).
+pub fn upload_priority(segment: i32, kind: FileKind) -> i32 {
+    let kind_rank = match kind {
+        FileKind::Log => 0,
+        FileKind::Road => 1,     // fcamera
+        FileKind::WideRoad => 2, // ecamera
+        FileKind::Driver => 3,   // dcamera
+    };
+    (1 + segment * 4 + kind_rank).clamp(1, 99)
+}
+
+/// Extract the segment number from a device path of the form `{route}--{n}/{filename}`.
+pub fn segment_from_path(path: &str) -> i32 {
+    path.rsplit_once('/')
+        .and_then(|(parent, _)| parent.rsplit_once("--"))
+        .and_then(|(_, seg)| seg.parse().ok())
+        .unwrap_or(0)
+}
+
+/// Infer FileKind from a device path / filename.
+pub fn kind_from_path(path: &str) -> FileKind {
+    let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    if name.contains("ecamera") {
+        FileKind::WideRoad
+    } else if name.contains("dcamera") {
+        FileKind::Driver
+    } else if name.contains("fcamera") {
+        FileKind::Road
+    } else {
+        FileKind::Log
+    }
+}
+
 /// Compute the list of device paths that still need to be uploaded for a
 /// route, optionally limited to the first `limit` segments.
 pub fn missing_route_paths(
@@ -83,11 +122,12 @@ pub fn missing_route_paths(
         Some(l) => segment_count.min(l as i32),
         None => segment_count,
     };
+    // Preferred order within a segment: log, fcamera, ecamera, dcamera.
     let kinds = [
-        FileKind::Road,
-        FileKind::Driver,
-        FileKind::WideRoad,
         FileKind::Log,
+        FileKind::Road,
+        FileKind::WideRoad,
+        FileKind::Driver,
     ];
     let mut paths = Vec::new();
     for n in 0..segments {
@@ -154,8 +194,8 @@ mod tests {
             paths,
             vec![
                 "ts--0/ecamera.hevc".to_string(),
-                "ts--1/dcamera.hevc".to_string(),
                 "ts--1/ecamera.hevc".to_string(),
+                "ts--1/dcamera.hevc".to_string(),
             ]
         );
     }
@@ -167,10 +207,10 @@ mod tests {
         assert_eq!(
             paths,
             vec![
-                "ts--0/fcamera.hevc".to_string(),
-                "ts--0/dcamera.hevc".to_string(),
-                "ts--0/ecamera.hevc".to_string(),
                 "ts--0/rlog.zst".to_string(),
+                "ts--0/fcamera.hevc".to_string(),
+                "ts--0/ecamera.hevc".to_string(),
+                "ts--0/dcamera.hevc".to_string(),
             ]
         );
     }

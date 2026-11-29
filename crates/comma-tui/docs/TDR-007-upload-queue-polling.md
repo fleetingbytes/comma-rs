@@ -43,3 +43,13 @@ queued items are visible.
 ## Status
 
 Accepted (2026-11-29)
+
+## Upload request ordering
+
+Athena's upload queue is a priority queue. Lower `priority` number is processed first; the allowed range is 0–99. When priorities are equal the relative order is undefined, which is why higher-numbered segments previously appeared first.
+
+`upload_priority` (in `comma-common`) assigns priorities so that:
+- segment 0 is uploaded before segment 1, before segment 2, …
+- within a segment the order is log → fcamera → ecamera → dcamera
+
+Values stay in 1..=99 so interactive uploads remain ahead of the device's default / firehose priority (99).

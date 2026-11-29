@@ -177,8 +177,10 @@ fn draw_queue(f: &mut Frame, app: &App, area: Rect) {
         .unwrap_or(4)
         .max("Type".len());
 
+    // List items are prefixed by the highlight symbol ("> " or "  ", 2 chars).
+    // Pad the header by the same amount so columns line up with the content.
     let header = format!(
-        "{:<STATUS_W$}  {:<width_r$}  {:>width_s$}  {:<width_k$}",
+        "  {:<STATUS_W$}  {:<width_r$}  {:>width_s$}  {:<width_k$}",
         "Status",
         "Route",
         "Seg",
