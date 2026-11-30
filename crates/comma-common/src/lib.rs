@@ -127,18 +127,6 @@ pub fn priorities_for_sorted_paths(paths: &[String]) -> Vec<i32> {
     priorities
 }
 
-/// Legacy: sequential priority by rank. Prefer `priorities_for_sorted_paths`
-/// so that whole routes stay together.
-pub fn priority_for_rank(rank: usize) -> i32 {
-    (1 + rank as i32).clamp(1, 99)
-}
-
-/// Legacy per-item priority (segment + kind only). Prefer sorting a batch
-/// and using `priority_for_rank` when multiple routes are involved.
-pub fn upload_priority(segment: i32, kind: FileKind) -> i32 {
-    (1 + segment * 4 + kind_rank(kind) as i32).clamp(1, 99)
-}
-
 /// Extract the segment number from a device path of the form `{route}--{n}/{filename}`.
 pub fn segment_from_path(path: &str) -> i32 {
     path.rsplit_once('/')
