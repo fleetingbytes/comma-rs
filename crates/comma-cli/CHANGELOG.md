@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.4](https://github.com/fleetingbytes/comma-rs/compare/comma-cli-v0.1.3...comma-cli-v0.1.4) - 2026-11-30
+
+### Fixed
+
+- queue whole routes before the next (per-route Athena priority)
+
 ## [0.1.3](https://github.com/fleetingbytes/comma-rs/compare/comma-cli-v0.1.2...comma-cli-v0.1.3) - 2026-11-29
 
 ### Added
