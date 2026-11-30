@@ -63,3 +63,15 @@ Multi-route requests (TUI "upload all listed", CLI `upload recent-routes`) colle
 paths first, sort once, and enqueue in a single Athena call.
 
 **Note:** uploading routes one-by-one (TUI `u` / CLI per-route) still assigns priorities starting at 1 for each batch. To obtain strict route-then-segment order across many routes, use the all-listed / recent-routes commands.
+
+## Upload status detection (lcLFWD)
+
+Route file arrays from `/v1/route/{name}/files` are lists of signed URLs that contain the storage key, not dense prefix lengths. Presence is detected the same way comma Connect does:
+
+```
+{route_ts}/{segment}/{filename}
+```
+
+appears in any returned path. Length-based checks (`n < array.len()`) are incorrect when there are gaps and cause already-uploaded segments to be re-queued and status indicators to stay partial.
+
+When the Athena queue transitions from non-empty to empty, the TUI automatically re-fetches route files so the Routes tab indicators update without a manual Ctrl-r.

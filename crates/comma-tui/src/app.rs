@@ -75,6 +75,9 @@ pub struct App {
     pub fully_uploaded: HashSet<String>,
     /// When set, the main loop should trigger a fresh files query for this route.
     pub refresh_requested: Option<String>,
+    /// When true, the main loop should refresh files for all currently listed routes
+    /// (used after the upload queue becomes empty so status indicators update).
+    pub refresh_all_files: bool,
     /// When set, the main loop should perform this upload/cancel operation.
     pub pending_op: Option<PendingOp>,
     pub queue: Vec<UploadQueueItem>,
@@ -106,6 +109,7 @@ impl App {
             route_files: HashMap::new(),
             fully_uploaded: load_fully_uploaded(),
             refresh_requested: None,
+            refresh_all_files: false,
             pending_op: None,
             queue: Vec::new(),
             devices: Vec::new(),
@@ -233,13 +237,28 @@ impl App {
                     .and_then(|r| r.maxqlog)
                     .map(|m| m + 1)
                     .unwrap_or(0);
+                let route_ts = name
+                    .split_once('|')
+                    .map(|(_, ts)| ts)
+                    .unwrap_or(name.as_str());
+                let present = |uploaded: &[String], filename: &str| -> i32 {
+                    if segs <= 0 {
+                        return 0;
+                    }
+                    (0..segs)
+                        .filter(|&n| {
+                            let needle = format!("{route_ts}/{n}/{filename}");
+                            uploaded.iter().any(|p| p.contains(&needle))
+                        })
+                        .count() as i32
+                };
                 let fully = segs > 0
-                    && (files.qlogs.len() as i32) >= segs
-                    && (files.qcameras.len() as i32) >= segs
-                    && (files.logs.len() as i32) >= segs
-                    && (files.cameras.len() as i32) >= segs
-                    && (files.ecameras.len() as i32) >= segs
-                    && (files.dcameras.len() as i32) >= segs;
+                    && present(&files.qlogs, "qlog.zst") >= segs
+                    && present(&files.qcameras, "qcamera.ts") >= segs
+                    && present(&files.logs, "rlog.zst") >= segs
+                    && present(&files.cameras, "fcamera.hevc") >= segs
+                    && present(&files.ecameras, "ecamera.hevc") >= segs
+                    && present(&files.dcameras, "dcamera.hevc") >= segs;
                 if fully {
                     if self.fully_uploaded.insert(name.clone()) {
                         let _ = store_fully_uploaded(&self.fully_uploaded);
@@ -256,6 +275,7 @@ impl App {
                 // ignore individual file fetch errors for now
             }
             DataMsg::Queue(Ok(q)) => {
+                let was_nonempty = !self.queue.is_empty();
                 self.queue = q;
                 self.online = Some(true);
                 self.queue_status = if self.queue.is_empty() {
@@ -263,6 +283,11 @@ impl App {
                 } else {
                     String::new()
                 };
+                // After uploads finish (queue goes empty), refresh route files so
+                // the Routes tab status indicators update without a manual Ctrl-r.
+                if was_nonempty && self.queue.is_empty() && !self.routes.is_empty() {
+                    self.refresh_all_files = true;
+                }
                 self.clamp_selection();
             }
             DataMsg::Queue(Err(e)) => {

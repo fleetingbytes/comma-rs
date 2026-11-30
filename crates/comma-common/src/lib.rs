@@ -183,9 +183,14 @@ pub fn missing_route_paths(
     let mut paths = Vec::new();
     for n in 0..segments {
         for kind in kinds {
-            // Include only when the uploaded array is shorter than this segment
-            // (arrays are ordered by segment number; length > n means uploaded).
-            if (n as usize) < kind.uploaded(files).len() {
+            // Official logic (new-connect generateMissingFilePaths): a segment+kind
+            // is uploaded if any returned path contains the storage key
+            // `{route_ts}/{n}/{filename}` (signed URLs are of the form
+            // .../dongle/{route_ts}/{n}/{filename}?...).
+            // Length-based checks are incorrect when there are gaps or the
+            // arrays are not dense prefixes from segment 0.
+            let needle = format!("{route_ts}/{n}/{}", kind.filename());
+            if kind.uploaded(files).iter().any(|p| p.contains(&needle)) {
                 continue;
             }
             paths.push(format!("{route_ts}--{n}/{}", kind.filename()));
@@ -233,11 +238,18 @@ mod tests {
 
     #[test]
     fn route_paths_are_zipped_by_segment_and_skip_uploaded() {
+        // Paths that look like real signed URLs containing the storage key.
         let files = RouteFiles {
-            cameras: vec!["a".into(), "b".into()],
-            dcameras: vec!["a".into()],
+            cameras: vec![
+                "https://example/dongle/ts/0/fcamera.hevc?sig=1".into(),
+                "https://example/dongle/ts/1/fcamera.hevc?sig=2".into(),
+            ],
+            dcameras: vec!["https://example/dongle/ts/0/dcamera.hevc?sig=3".into()],
             ecameras: vec![],
-            logs: vec!["a".into(), "b".into()],
+            logs: vec![
+                "https://example/dongle/ts/0/rlog.zst?sig=4".into(),
+                "https://example/dongle/ts/1/rlog.zst?sig=5".into(),
+            ],
             ..Default::default()
         };
         let paths = missing_route_paths("ts", 2, &files, None);

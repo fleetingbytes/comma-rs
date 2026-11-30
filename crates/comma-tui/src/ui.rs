@@ -133,7 +133,12 @@ fn draw_routes(f: &mut Frame, app: &App, area: Rect) {
                     .collect()
             } else if let Some(files) = app.route_files.get(&r.fullname) {
                 let segs = r.maxqlog.map(|m| m + 1).unwrap_or(0);
-                let symbols = upload_status_symbols(files, segs);
+                let route_ts = r
+                    .fullname
+                    .split_once('|')
+                    .map(|(_, ts)| ts)
+                    .unwrap_or(&r.fullname);
+                let symbols = upload_status_symbols(files, route_ts, segs);
                 status_spans(&symbols)
             } else {
                 vec![Span::raw("      ")] // placeholder while loading
