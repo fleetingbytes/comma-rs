@@ -135,6 +135,19 @@ fn loop_tui(
         while let Ok(msg) = rx.try_recv() {
             app.apply_msg(msg);
         }
+        // After the upload queue becomes empty, refresh route files so the
+        // Routes tab status indicators reflect the newly uploaded segments.
+        if app.refresh_all_files {
+            app.refresh_all_files = false;
+            let names: Vec<_> = app.routes.iter().map(|r| r.fullname.clone()).collect();
+            info!(
+                count = names.len(),
+                "refreshing route files after queue emptied"
+            );
+            for name in names {
+                loader.load_route_files(name);
+            }
+        }
 
         // If the user switched dongle, reload its data
         if app.active_dongle != *last_dongle {

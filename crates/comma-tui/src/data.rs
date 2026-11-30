@@ -4,7 +4,7 @@
 //! so the UI loop stays responsive.
 
 use anyhow::Result;
-use comma_common::{FileKind, missing_route_paths, priority_for_rank, upload_order_key};
+use comma_common::{FileKind, missing_route_paths, priorities_for_sorted_paths, upload_order_key};
 use comma_connect_api::{Client, Device, Route, RouteFiles, UploadFileRequest, UploadQueueItem};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{
@@ -166,7 +166,7 @@ impl Loader {
     ///
     /// Collects missing paths from all routes, sorts them by route name then
     /// segment then log type, and enqueues them in one Athena call with
-    /// sequential priorities so the device processes them in that order.
+    /// per-route priorities so the device finishes one route before the next.
     /// Tracked in `inflight_uploads` so graceful quit can wait.
     pub fn request_upload_all(&self, dongle_id: String, routes: Vec<String>) {
         let client = self.client.clone();
@@ -242,7 +242,7 @@ async fn refresh_queue(client: &Client, dongle_id: &str, tx: &Sender<DataMsg>) {
     let _ = tx.send(DataMsg::Queue(res));
 }
 
-/// Sort paths by route name, segment, log type; assign sequential priorities;
+/// Sort paths by route name, segment, log type; assign per-route priorities;
 /// request URLs and enqueue.
 async fn do_upload_paths(
     client: &Client,
@@ -257,16 +257,17 @@ async fn do_upload_paths(
     if urls.len() != paths.len() {
         return Err(anyhow::anyhow!("url count mismatch"));
     }
+    let priorities = priorities_for_sorted_paths(&paths);
     let requests: Vec<UploadFileRequest> = paths
         .into_iter()
         .zip(urls)
-        .enumerate()
-        .map(|(rank, (fn_, u))| UploadFileRequest {
+        .zip(priorities)
+        .map(|((fn_, u), priority)| UploadFileRequest {
             file_name: fn_,
             url: u.url,
             headers: u.headers.unwrap_or_default(),
             allow_cellular: false,
-            priority: priority_for_rank(rank),
+            priority,
         })
         .collect();
     client

@@ -10,24 +10,60 @@ pub struct StatusSymbol {
     pub dim: bool,
 }
 
+/// Count how many of the first `segment_count` segments have a file of the
+/// given kind present in the RouteFiles arrays.
+///
+/// Uses the same storage-key presence check as `missing_route_paths`
+/// (`{route_ts}/{n}/{filename}` appears in a signed URL).
+fn present_segment_count(
+    route_ts: &str,
+    segment_count: i32,
+    filename: &str,
+    uploaded: &[String],
+) -> i32 {
+    if segment_count <= 0 {
+        return 0;
+    }
+    (0..segment_count)
+        .filter(|&n| {
+            let needle = format!("{route_ts}/{n}/{filename}");
+            uploaded.iter().any(|p| p.contains(&needle))
+        })
+        .count() as i32
+}
+
 /// Compute the upload status symbol group for a route.
 ///
 /// `segment_count` is maxqlog + 1 (segments are 0-indexed).
 /// Order: l c L F W D
 /// Normal color = all segments uploaded, dim = partial, space = none.
-pub fn upload_status_symbols(files: &RouteFiles, segment_count: i32) -> Vec<StatusSymbol> {
+///
+/// Presence is determined by whether a signed URL containing the segment key
+/// exists, not by array length (which is incorrect with gaps).
+pub fn upload_status_symbols(
+    files: &RouteFiles,
+    route_ts: &str,
+    segment_count: i32,
+) -> Vec<StatusSymbol> {
+    let present = |uploaded: &[String], filename: &str| -> i32 {
+        present_segment_count(route_ts, segment_count, filename, uploaded)
+    };
     let kinds = [
-        ('l', Color::DarkGray, files.qlogs.len()),
-        ('c', Color::Yellow, files.qcameras.len()),
-        ('L', Color::Green, files.logs.len()),
-        ('F', Color::Cyan, files.cameras.len()),
-        ('W', Color::Magenta, files.ecameras.len()),
-        ('D', Color::Red, files.dcameras.len()),
+        ('l', Color::DarkGray, present(&files.qlogs, "qlog.zst")),
+        ('c', Color::Yellow, present(&files.qcameras, "qcamera.ts")),
+        ('L', Color::Green, present(&files.logs, "rlog.zst")),
+        ('F', Color::Cyan, present(&files.cameras, "fcamera.hevc")),
+        (
+            'W',
+            Color::Magenta,
+            present(&files.ecameras, "ecamera.hevc"),
+        ),
+        ('D', Color::Red, present(&files.dcameras, "dcamera.hevc")),
     ];
     kinds
         .into_iter()
         .map(|(letter, color, uploaded)| {
-            let dim = segment_count > 0 && (uploaded as i32) < segment_count && uploaded > 0; // partial only
+            let dim = segment_count > 0 && uploaded < segment_count && uploaded > 0;
             let ch = if uploaded == 0 { ' ' } else { letter };
             StatusSymbol {
                 letter: ch,
@@ -66,13 +102,18 @@ mod tests {
         ecams: usize,
         dcams: usize,
     ) -> RouteFiles {
+        fn urls(n: usize, filename: &str) -> Vec<String> {
+            (0..n)
+                .map(|i| format!("https://example/dongle/ts/{i}/{filename}?sig=1"))
+                .collect()
+        }
         RouteFiles {
-            qlogs: vec!["x".into(); qlogs],
-            qcameras: vec!["x".into(); qcams],
-            logs: vec!["x".into(); logs],
-            cameras: vec!["x".into(); cams],
-            ecameras: vec!["x".into(); ecams],
-            dcameras: vec!["x".into(); dcams],
+            qlogs: urls(qlogs, "qlog.zst"),
+            qcameras: urls(qcams, "qcamera.ts"),
+            logs: urls(logs, "rlog.zst"),
+            cameras: urls(cams, "fcamera.hevc"),
+            ecameras: urls(ecams, "ecamera.hevc"),
+            dcameras: urls(dcams, "dcamera.hevc"),
             ..Default::default()
         }
     }
@@ -81,7 +122,7 @@ mod tests {
     fn full_and_partial_and_none() {
         // maxqlog=2 => 3 segments
         let files = files_with(3, 3, 1, 0, 2, 0);
-        let symbols = upload_status_symbols(&files, 3);
+        let symbols = upload_status_symbols(&files, "ts", 3);
         assert_eq!(symbols.len(), 6);
         // l full normal grey
         assert_eq!(symbols[0].letter, 'l');
@@ -108,7 +149,7 @@ mod tests {
     #[test]
     fn all_full() {
         let files = files_with(2, 2, 2, 2, 2, 2);
-        let symbols = upload_status_symbols(&files, 2);
+        let symbols = upload_status_symbols(&files, "ts", 2);
         assert!(symbols.iter().all(|s| s.letter != ' ' && !s.dim));
         assert_eq!(symbols[0].letter, 'l');
         assert_eq!(symbols[3].letter, 'F');
@@ -117,7 +158,7 @@ mod tests {
     #[test]
     fn all_none() {
         let files = files_with(0, 0, 0, 0, 0, 0);
-        let symbols = upload_status_symbols(&files, 5);
+        let symbols = upload_status_symbols(&files, "ts", 5);
         assert!(symbols.iter().all(|s| s.letter == ' '));
     }
 }

@@ -105,8 +105,30 @@ pub fn upload_order_key(path: &str) -> (String, i32, u8) {
     )
 }
 
-/// Athena priority for the `rank`-th item in a batch already sorted by
-/// `upload_order_key`. Lower number = sooner; clamped to 1..=99.
+/// Athena priorities for a batch of paths already sorted by `upload_order_key`.
+///
+/// All files of the same route receive the same priority (the route's rank,
+/// starting at 1). Lower number = higher priority. Athena therefore finishes
+/// an entire route before starting the next one. Within a route the order of
+/// insertion (segment number, then log type) is preserved via created_at.
+/// Priorities are clamped to 1..=99.
+pub fn priorities_for_sorted_paths(paths: &[String]) -> Vec<i32> {
+    let mut priorities = Vec::with_capacity(paths.len());
+    let mut current_route = String::new();
+    let mut route_rank = 0i32;
+    for path in paths {
+        let route = route_from_path(path);
+        if route != current_route {
+            current_route = route;
+            route_rank = (route_rank + 1).clamp(1, 99);
+        }
+        priorities.push(route_rank);
+    }
+    priorities
+}
+
+/// Legacy: sequential priority by rank. Prefer `priorities_for_sorted_paths`
+/// so that whole routes stay together.
 pub fn priority_for_rank(rank: usize) -> i32 {
     (1 + rank as i32).clamp(1, 99)
 }
@@ -161,9 +183,14 @@ pub fn missing_route_paths(
     let mut paths = Vec::new();
     for n in 0..segments {
         for kind in kinds {
-            // Include only when the uploaded array is shorter than this segment
-            // (arrays are ordered by segment number; length > n means uploaded).
-            if (n as usize) < kind.uploaded(files).len() {
+            // Official logic (new-connect generateMissingFilePaths): a segment+kind
+            // is uploaded if any returned path contains the storage key
+            // `{route_ts}/{n}/{filename}` (signed URLs are of the form
+            // .../dongle/{route_ts}/{n}/{filename}?...).
+            // Length-based checks are incorrect when there are gaps or the
+            // arrays are not dense prefixes from segment 0.
+            let needle = format!("{route_ts}/{n}/{}", kind.filename());
+            if kind.uploaded(files).iter().any(|p| p.contains(&needle)) {
                 continue;
             }
             paths.push(format!("{route_ts}--{n}/{}", kind.filename()));
@@ -211,11 +238,18 @@ mod tests {
 
     #[test]
     fn route_paths_are_zipped_by_segment_and_skip_uploaded() {
+        // Paths that look like real signed URLs containing the storage key.
         let files = RouteFiles {
-            cameras: vec!["a".into(), "b".into()],
-            dcameras: vec!["a".into()],
+            cameras: vec![
+                "https://example/dongle/ts/0/fcamera.hevc?sig=1".into(),
+                "https://example/dongle/ts/1/fcamera.hevc?sig=2".into(),
+            ],
+            dcameras: vec!["https://example/dongle/ts/0/dcamera.hevc?sig=3".into()],
             ecameras: vec![],
-            logs: vec!["a".into(), "b".into()],
+            logs: vec![
+                "https://example/dongle/ts/0/rlog.zst?sig=4".into(),
+                "https://example/dongle/ts/1/rlog.zst?sig=5".into(),
+            ],
             ..Default::default()
         };
         let paths = missing_route_paths("ts", 2, &files, None);
@@ -248,5 +282,19 @@ mod tests {
     fn cutoff_is_days_ago_in_seconds() {
         let cutoff = cutoff_secs(1792022400, 14);
         assert_eq!(cutoff, 1792022400 - 14 * 24 * 60 * 60);
+    }
+
+    #[test]
+    fn priorities_group_by_route() {
+        let paths = vec![
+            "r1--0/rlog.zst".into(),
+            "r1--0/fcamera.hevc".into(),
+            "r1--1/rlog.zst".into(),
+            "r2--0/rlog.zst".into(),
+            "r2--0/fcamera.hevc".into(),
+            "r3--5/dcamera.hevc".into(),
+        ];
+        let prio = priorities_for_sorted_paths(&paths);
+        assert_eq!(prio, vec![1, 1, 1, 2, 2, 3]);
     }
 }

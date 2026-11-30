@@ -4,7 +4,7 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use comma_common::state_dir;
 use comma_common::{
-    FileKind, cutoff_secs, missing_route_paths, priority_for_rank, resolve_route_name,
+    FileKind, cutoff_secs, missing_route_paths, priorities_for_sorted_paths, resolve_route_name,
     upload_order_key,
 };
 use comma_connect_api::Client;
@@ -568,16 +568,17 @@ async fn cmd_upload_files(
         ));
     }
 
+    let priorities = priorities_for_sorted_paths(&paths);
     let requests: Vec<UploadFileRequest> = paths
         .into_iter()
         .zip(urls)
-        .enumerate()
-        .map(|(rank, (fn_, u))| UploadFileRequest {
+        .zip(priorities)
+        .map(|((fn_, u), priority)| UploadFileRequest {
             file_name: fn_,
             url: u.url,
             headers: u.headers.unwrap_or_default(),
             allow_cellular: false,
-            priority: priority_for_rank(rank),
+            priority,
         })
         .collect();
 
@@ -647,16 +648,17 @@ async fn cmd_upload_route(name: String, dongle: Option<String>, limit: Option<u3
         ));
     }
 
+    let priorities = priorities_for_sorted_paths(&paths);
     let requests: Vec<UploadFileRequest> = paths
         .into_iter()
         .zip(urls)
-        .enumerate()
-        .map(|(rank, (fn_, u))| UploadFileRequest {
+        .zip(priorities)
+        .map(|((fn_, u), priority)| UploadFileRequest {
             file_name: fn_,
             url: u.url,
             headers: u.headers.unwrap_or_default(),
             allow_cellular: false,
-            priority: priority_for_rank(rank),
+            priority,
         })
         .collect();
 
@@ -683,16 +685,17 @@ async fn enqueue_paths(
             paths.len()
         ));
     }
+    let priorities = priorities_for_sorted_paths(&paths);
     let requests: Vec<UploadFileRequest> = paths
         .into_iter()
         .zip(urls)
-        .enumerate()
-        .map(|(rank, (fn_, u))| UploadFileRequest {
+        .zip(priorities)
+        .map(|((fn_, u), priority)| UploadFileRequest {
             file_name: fn_,
             url: u.url,
             headers: u.headers.unwrap_or_default(),
             allow_cellular: false,
-            priority: priority_for_rank(rank),
+            priority,
         })
         .collect();
     Ok(client
@@ -752,7 +755,7 @@ async fn cmd_upload_recent_routes(
     if all_paths.is_empty() {
         println!("Nothing to upload.");
     } else {
-        // Sorted by route name, segment, log type; sequential priorities.
+        // Sorted by route name, segment, log type; per-route priorities.
         let result = enqueue_paths(&client, &id, all_paths.clone()).await?;
         let n = result
             .get("result")

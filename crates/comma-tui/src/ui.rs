@@ -133,7 +133,12 @@ fn draw_routes(f: &mut Frame, app: &App, area: Rect) {
                     .collect()
             } else if let Some(files) = app.route_files.get(&r.fullname) {
                 let segs = r.maxqlog.map(|m| m + 1).unwrap_or(0);
-                let symbols = upload_status_symbols(files, segs);
+                let route_ts = r
+                    .fullname
+                    .split_once('|')
+                    .map(|(_, ts)| ts)
+                    .unwrap_or(&r.fullname);
+                let symbols = upload_status_symbols(files, route_ts, segs);
                 status_spans(&symbols)
             } else {
                 vec![Span::raw("      ")] // placeholder while loading
@@ -227,23 +232,19 @@ fn draw_queue(f: &mut Frame, app: &App, area: Rect) {
 }
 
 /// Sort key: active (current) items first, then route name, segment number, log type.
+///
+/// Matches the order in which Athena is asked to process the queue
+/// (whole route before the next, then segment, then log type).
 fn queue_sort(a: &ParsedQueue, b: &ParsedQueue) -> std::cmp::Ordering {
     // current == true sorts before current == false.
-    // Within active items: segment number, then log type, then route name.
-    // Within pending items: route name, then segment number, then log type.
+    // Then route name, segment number, log type for both active and pending.
     b.current.cmp(&a.current).then_with(|| {
         let sa = a.segment.parse::<u32>().unwrap_or(0);
         let sb = b.segment.parse::<u32>().unwrap_or(0);
-        if a.current {
-            sa.cmp(&sb)
-                .then_with(|| a.kind.cmp(&b.kind))
-                .then_with(|| a.route.cmp(&b.route))
-        } else {
-            a.route
-                .cmp(&b.route)
-                .then_with(|| sa.cmp(&sb))
-                .then_with(|| a.kind.cmp(&b.kind))
-        }
+        a.route
+            .cmp(&b.route)
+            .then_with(|| sa.cmp(&sb))
+            .then_with(|| a.kind.cmp(&b.kind))
     })
 }
 
@@ -604,8 +605,8 @@ mod queue_parse_tests {
         assert_eq!(
             got,
             vec![
-                (true, "b--route", "1", "fcamera"),
                 (true, "a--route", "2", "ecamera"),
+                (true, "b--route", "1", "fcamera"),
                 (false, "a--route", "2", "fcamera"),
                 (false, "a--route", "2", "log"),
                 (false, "a--route", "10", "fcamera"),
